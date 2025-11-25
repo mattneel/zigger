@@ -1,0 +1,89 @@
+#!/bin/bash
+set -e
+
+if [ "$1" = "init" ]; then
+    shift
+    SPEC="${*:-TODO: describe your project}"
+
+    # Clone zigger as a local dependency (most reliable for build-time helpers)
+    if [ ! -d "deps/zigger" ]; then
+        mkdir -p deps
+        git clone --depth 1 https://github.com/mattneel/zigger deps/zigger 2>/dev/null || {
+            echo "Note: git clone failed, add zigger manually to deps/zigger"
+        }
+        echo "✓ Added deps/zigger"
+    else
+        echo "✓ deps/zigger exists"
+    fi
+
+    # Add to .gitignore if using git
+    if [ -d ".git" ] && ! grep -q "deps/zigger" .gitignore 2>/dev/null; then
+        echo "deps/zigger" >> .gitignore
+    fi
+
+    # Create/update build.zig.zon with path dependency
+    if [ ! -f "build.zig.zon" ]; then
+        cat > build.zig.zon << 'EOF'
+.{
+    .name = .@"my-project",
+    .version = .@"0.0.0",
+    .dependencies = .{
+        .zigger = .{ .path = "deps/zigger" },
+    },
+    .paths = .{""},
+}
+EOF
+        echo "✓ Created build.zig.zon"
+    elif ! grep -q "zigger" build.zig.zon; then
+        # Add zigger to existing dependencies
+        sed -i 's/\.dependencies = \.{/\.dependencies = \.{\n        .zigger = .{ .path = "deps\/zigger" },/' build.zig.zon
+        echo "✓ Added zigger to build.zig.zon"
+    else
+        echo "✓ build.zig.zon already has zigger"
+    fi
+
+    # Patch build.zig if not already patched
+    if ! grep -q "zigger.addAgentStep" build.zig 2>/dev/null; then
+        # Insert zigger import after std import
+        sed -i 's/@import("std");/@import("std");\nconst zigger = @import("zigger");/' build.zig
+
+        # Insert gen step before the final closing brace
+        awk '
+        /^}$/ && !done {
+            print ""
+            print "    // zigger: AI-assisted code generation"
+            print "    const tdd = b.option(bool, \"tdd\", \"TDD mode\") orelse false;"
+            print "    const gen_step = b.step(\"gen\", \"Generate code from SPEC.md\");"
+            print "    gen_step.dependOn(zigger.addAgentStep(b, .{ .spec = b.path(\"SPEC.md\"), .tdd_mode = tdd }));"
+            done = 1
+        }
+        { print }
+        ' build.zig > build.zig.tmp && mv build.zig.tmp build.zig
+
+        echo "✓ Patched build.zig"
+    else
+        echo "✓ build.zig already patched"
+    fi
+
+    # Create SPEC.md
+    cat > SPEC.md << EOF
+# Specification
+
+$SPEC
+EOF
+    echo "✓ Created SPEC.md"
+
+    echo ""
+    echo "Done! Run 'zig build gen' to generate code."
+else
+    echo "zigger - AI code generation as a build step"
+    echo ""
+    echo "Usage: zigger init [description]"
+    echo ""
+    echo "Example:"
+    echo "  zigger init \"http server with graceful shutdown\""
+    echo "  zig build gen"
+    echo ""
+    echo "  zigger init \"JSON parser\""
+    echo "  zig build gen -Dtdd=true  # TDD mode"
+fi
